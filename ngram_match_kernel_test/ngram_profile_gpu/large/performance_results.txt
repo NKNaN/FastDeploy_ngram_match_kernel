@@ -1,13 +1,13 @@
 
 --- Performance Results (Batch: 16, seq: 200000, pre: 200000) ---
 1. Total Execution Time (Input GPU Tensors):
-   - CPU Operator wrappers total time: 33.258 ms
-   - GPU Operator wrappers total time  : 2310.448 ms
+   - CPU Operator wrappers total time: 55.035 ms
+   - GPU Operator wrappers total time  : 9.037 ms
 
 2. CPU Operator purely runtime vs GPU Operator purely runtime:
-   - CPU Operator (pure execution): 18.450 ms
-   - GPU Operator (total execution) : 2310.448 ms
+   - CPU Operator (pure execution): 23.128 ms
+   - GPU Operator (total execution) : 9.037 ms
 
 3. Internal Kernel Execution Time:
-   - CPU Kernel: 16344.000 us (16.344 ms)
-   - GPU Kernel: 2107092.000 us (2107.092 ms)
+   - CPU Kernel: 15690.700 us (15.691 ms)
+   - GPU Kernel: 6219.776 us (6.220 ms)

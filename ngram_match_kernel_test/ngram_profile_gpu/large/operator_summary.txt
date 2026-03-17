@@ -2,8 +2,8 @@
 ------------------------------  --------------------  
 Device                          Utilization (%)       
 ------------------------------  --------------------  
-CPU(Process)                    50.48                 
-CPU(System)                     55.07                 
+CPU(Process)                    102.05                
+CPU(System)                     59.26                 
 ------------------------------  --------------------  
 Note:
 CPU(Process) Utilization = Current process CPU time over all cpu cores / elapsed time, so max utilization can be reached 100% * number of cpu cores.
