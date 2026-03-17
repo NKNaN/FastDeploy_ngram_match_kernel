@@ -1,0 +1,169 @@
+
+  {
+    "displayTimeUnit": "ms",
+    "schemaVersion": "1.0.2",
+    "span_indx": "0",
+    "deviceProperties": [
+    
+      {
+        "id": 0, "name": "NVIDIA GeForce RTX 3060 Laptop GPU", "totalGlobalMem": 6441926656,
+        "computeMajor": 8, "computeMinor": 6,
+        "maxThreadsPerBlock": 1024, "maxThreadsPerMultiprocessor": 1536,
+        "regsPerBlock": 65536, "regsPerMultiprocessor": 65536, "warpSize": 32,
+        "sharedMemPerBlock": 49152, "sharedMemPerMultiprocessor": 102400,
+        "smCount": 30, "sharedMemPerBlockOptin": 101376
+      }],
+    
+    "traceEvents": [
+  
+  {
+    "name": "ProfileStep#1[5.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985229000, "dur": 5000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "0.000 us",
+      "end_time": "5000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#2[6.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985234000, "dur": 6000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "5000.000 us",
+      "end_time": "11000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#3[6.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985240000, "dur": 6000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "11000.000 us",
+      "end_time": "17000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#4[6.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985246000, "dur": 6000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "17000.000 us",
+      "end_time": "23000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#5[5.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985252000, "dur": 5000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "23000.000 us",
+      "end_time": "28000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#6[5.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985257000, "dur": 5000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "28000.000 us",
+      "end_time": "33000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#7[3.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985262000, "dur": 3000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "33000.000 us",
+      "end_time": "36000.000 us"
+    }
+  },
+  
+  {
+    "name": "ProfileStep#8[9.000 ms]", "pid": 19388, "tid": "15864(Python)",
+    "ts": 1773497985265000, "dur": 9000.000,
+    "ph": "X", "cat": "ProfileStep",
+    "cname": "thread_state_runnable",
+    "args": {
+      "start_time": "36000.000 us",
+      "end_time": "45000.000 us"
+    }
+  },
+  
+  {
+    "name": "process_name", "pid": 19388, "tid": "15864(Python)",
+    "ph": "M",
+    "args": {
+      "name": "Process 19388 (CPU)"
+    }
+  },
+  {
+    "name": "process_name", "pid": 19388, "tid": "15864(C++)",
+    "ph": "M",
+    "args": {
+      "name": "Process 19388 (CPU)"
+    }
+  },
+   {
+    "name": "thread_name", "pid": 19388, "tid": "15864(Python)",
+    "ph": "M",
+    "args": {
+      "name": "thread 15864:MainThread(Python)"
+    }
+  },
+  {
+    "name": "thread_name", "pid": 19388, "tid": "15864(C++)",
+    "ph": "M",
+    "args": {
+      "name": "thread 15864:MainThread(C++)"
+    }
+  },
+  {
+    "name": "process_sort_index", "pid": 19388, "tid": 15864,
+    "ph": "M",
+    "args": {
+      "sort_index": 19388
+    }
+  },
+  {
+    "name": "thread_sort_index", "pid": 19388, "tid": "15864(Python)",
+    "ph": "M",
+    "args": {
+      "sort_index": 31728
+    }
+  },
+  {
+    "name": "thread_sort_index", "pid": 19388, "tid": "15864(C++)",
+    "ph": "M",
+    "args": {
+      "sort_index": 31729
+    }
+  },
+  
+  {}
+  ],
+  
+  "ExtraInfo": {
+     "System Cpu Utilization": "0.551282",
+   
+     "Process Cpu Utilization": "0.991963",
+   
+     "15864": "MainThread"
+   
+  }
+  }
+  
