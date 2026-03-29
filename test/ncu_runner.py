@@ -2,12 +2,12 @@
 ncu_runner.py - Helper script invoked by ncu to profile a single kernel execution.
 
 Usage:
-    ncu ... python ncu_runner.py --version v1|v2 --batch_size 1 --seq_len 65536 \
+    ncu ... python ncu_runner.py --version v1|v2|v3 --batch_size 1 --seq_len 65536 \
         --step_idx 1024 --threshold 128 --hit_type low_input
 
 This script:
   1. Sets the threshold env var
-  2. Loads the appropriate custom op (GPU v1 or v2) from ngram_match_gpu_ops
+    2. Loads the appropriate custom op (GPU v1 / v2 / v3) from ngram_match_gpu_ops
   3. Generates data matching the configuration
   4. Runs 1 warmup + 1 measured kernel invocation, then exits
 """
@@ -102,7 +102,7 @@ def generate_data(batch_size, seq_len, step_idx, hit_type, max_ngram_size=3, max
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--version', required=True, choices=['v1', 'v2'])
+    parser.add_argument('--version', required=True, choices=['v1', 'v2', 'v3'])
     parser.add_argument('--batch_size', type=int, default=1)
     parser.add_argument('--seq_len', type=int, default=65536)
     parser.add_argument('--step_idx', type=int, default=1024)
@@ -119,23 +119,25 @@ def main():
     import paddle
     paddle.set_device('gpu')
 
-    from ngram_match_gpu_ops import NgramProposerGPUV1, NgramProposerGPU
+    from ngram_match_gpu_ops import NgramProposerGPUV1, NgramProposerGPUV2, NgramProposerGPUV3
 
     if args.version == 'v1':
         proposer = NgramProposerGPUV1(args.max_ngram_size, args.max_draft_tokens)
+    elif args.version == 'v3':
+        proposer = NgramProposerGPUV3(args.max_ngram_size, args.max_draft_tokens)
     else:
-        proposer = NgramProposerGPU(args.max_ngram_size, args.max_draft_tokens)
+        proposer = NgramProposerGPUV2(args.max_ngram_size, args.max_draft_tokens)
 
     data = generate_data(args.batch_size, args.seq_len, args.step_idx, args.hit_type,
                          args.max_ngram_size, args.max_draft_tokens)
 
     # Warmup
     proposer.run(*data)
-    paddle.device.cuda.synchronize()
+    paddle.cuda.synchronize()
 
     # Measured run (ncu captures this one)
     proposer.run(*data)
-    paddle.device.cuda.synchronize()
+    paddle.cuda.synchronize()
 
 
 if __name__ == '__main__':

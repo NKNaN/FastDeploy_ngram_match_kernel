@@ -79,7 +79,7 @@ void NgramMatchCUDALaunch(const paddle::Tensor &input_ids,
         tokennum_threshold);
 }
 
-PD_BUILD_STATIC_OP(ngram_match_gpu)
+PD_BUILD_STATIC_OP(ngram_match_gpu_v2)
         .Inputs({"input_ids",
                 "input_ids_len",
                 "pre_ids",

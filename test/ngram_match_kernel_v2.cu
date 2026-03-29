@@ -73,6 +73,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
     __shared__ int64_t shared_match_idx;
     for (int batch_idx = 0; batch_idx < max_batch_size; batch_idx++) {
         if (tid == 0) {
+            shared_skip_batch = false;
             int64_t draft_token_num_val = static_cast<int64_t>(draft_token_num[batch_idx]);
             int64_t remaining_len = max_dec_len[batch_idx] - step_idx[batch_idx] - 1;
             shared_max_draft_tokens = draft_token_num_val < remaining_len ? draft_token_num_val : remaining_len;

@@ -1,14 +1,15 @@
 ﻿import unittest
 import numpy as np
 import paddle
-from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPU
+from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPUV2, NgramProposerGPUV3
 
 class TestNgramMatchCorrectnessGPU(unittest.TestCase):
     def setUp(self):
         self.max_ngram_size = 3
         self.max_draft_tokens = 5
         self.cpu_proposer = NgramProposerCPU(self.max_ngram_size, self.max_draft_tokens)
-        self.gpu_proposer = NgramProposerGPU(self.max_ngram_size, self.max_draft_tokens)
+        self.gpu_proposer = NgramProposerGPUV2(self.max_ngram_size, self.max_draft_tokens)
+        self.gpu_v3_proposer = NgramProposerGPUV3(self.max_ngram_size, self.max_draft_tokens)
 
     def compare_outputs(self, input_ids, input_ids_len, pre_ids, step_idx, draft_token_num):
         batch_size = len(input_ids)
@@ -61,12 +62,34 @@ class TestNgramMatchCorrectnessGPU(unittest.TestCase):
         
         np.testing.assert_array_equal(
             t_seq_lens_this_time_cpu.numpy(), t_seq_lens_this_time_gpu.numpy(), 
-            err_msg="seq_lens_this_time mismatch between CPU and GPU"
+            err_msg="seq_lens_this_time mismatch between CPU and GPU v2"
         )
         
         np.testing.assert_array_equal(
             t_draft_tokens_cpu.numpy(), t_draft_tokens_gpu.numpy(), 
-            err_msg="draft_tokens mismatch between CPU and GPU"
+            err_msg="draft_tokens mismatch between CPU and GPU v2"
+        )
+
+        # GPU v3
+        t_draft_tokens_gpu_v3 = paddle.zeros((batch_size, self.max_draft_tokens + 1), dtype="int64").cuda()
+        t_seq_lens_this_time_gpu_v3 = paddle.zeros((batch_size,), dtype="int32").cuda()
+        t_seq_lens_encoder_gpu_v3 = paddle.zeros((batch_size,), dtype="int32").cuda()
+        t_seq_lens_decoder_gpu_v3 = paddle.ones((batch_size,), dtype="int32").cuda()
+        t_max_dec_len_gpu_v3 = paddle.full((batch_size,), 1024, dtype="int64").cuda()
+
+        self.gpu_v3_proposer.run(
+            t_input_ids_gpu, t_input_ids_len_gpu, t_pre_ids_gpu, t_step_idx_gpu, t_draft_token_num_gpu,
+            t_draft_tokens_gpu_v3, t_seq_lens_this_time_gpu_v3, t_seq_lens_encoder_gpu_v3, t_seq_lens_decoder_gpu_v3, t_max_dec_len_gpu_v3
+        )
+
+        np.testing.assert_array_equal(
+            t_seq_lens_this_time_cpu.numpy(), t_seq_lens_this_time_gpu_v3.numpy(),
+            err_msg="seq_lens_this_time mismatch between CPU and GPU v3"
+        )
+
+        np.testing.assert_array_equal(
+            t_draft_tokens_cpu.numpy(), t_draft_tokens_gpu_v3.numpy(),
+            err_msg="draft_tokens mismatch between CPU and GPU v3"
         )
 
     def test_basic_match_input(self):

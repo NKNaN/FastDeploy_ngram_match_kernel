@@ -2,7 +2,7 @@
 Comprehensive profiling script for ngram_match kernel.
 
 Outputs:
-- profiling_results.png (4x5 subplots: 4 experiment groups x 5 metrics)
+- profiling_results.png (4x4 subplots: 4 experiment groups x 4 metrics)
 - profiling_results.csv (raw aggregated metrics)
 
 Metrics:
@@ -10,7 +10,6 @@ Metrics:
 2. SM occupancy (%): GPU v1 vs GPU v2
 3. Memory throughput (% peak): GPU v1 vs GPU v2
 4. Branch efficiency (%): GPU v1 vs GPU v2
-5. Atomic operation ratio (%): GPU v1 vs GPU v2
 
 Note: Only kernel execution time is compared against CPU baseline.
 """
@@ -63,7 +62,7 @@ def build_data(batch_size: int,
 
     input_ids = np.random.randint(10, 1000, size=(batch_size, seq_len), dtype="int64")
     pre_ids = np.random.randint(10, 1000, size=(batch_size, pre_len), dtype="int64")
-    pattern = np.array([1001, 1002, 1003], dtype="int64")
+    pattern = np.arange(1001, 1001 + max_ngram_size, dtype="int64")
 
     for b in range(batch_size):
         ng_start = step_idx + 1 - max_ngram_size
@@ -81,8 +80,11 @@ def build_data(batch_size: int,
         elif hit_type == "high_pre":
             input_ids[b, :] = np.random.randint(10, 500, size=seq_len).astype("int64")
             pos = 5
-            if pos + max_ngram_size + max_draft_tokens <= pre_len and pos + max_ngram_size < ng_start:
+            if pos + max_ngram_size + max_draft_tokens <= pre_len and pos + max_ngram_size + max_draft_tokens <= ng_start:
                 pre_ids[b, pos:pos + max_ngram_size] = pattern[:max_ngram_size]
+                pre_ids[b, pos + max_ngram_size:pos + max_ngram_size + max_draft_tokens] = np.arange(
+                    2001, 2001 + max_draft_tokens, dtype="int64"
+                )
 
         elif hit_type == "low_input":
             pos = seq_len - max_ngram_size - max_draft_tokens - 5
@@ -95,8 +97,11 @@ def build_data(batch_size: int,
         elif hit_type == "low_pre":
             input_ids[b, :] = np.random.randint(10, 500, size=seq_len).astype("int64")
             pos = step_idx - max_ngram_size - max_draft_tokens - 5
-            if pos > 0 and pos + max_ngram_size < ng_start:
+            if pos > 0 and pos + max_ngram_size + max_draft_tokens <= ng_start:
                 pre_ids[b, pos:pos + max_ngram_size] = pattern[:max_ngram_size]
+                pre_ids[b, pos + max_ngram_size:pos + max_ngram_size + max_draft_tokens] = np.arange(
+                    2001, 2001 + max_draft_tokens, dtype="int64"
+                )
 
         elif hit_type == "none":
             input_ids[b, :] = np.random.randint(10, 500, size=seq_len).astype("int64")
@@ -161,6 +166,7 @@ def build_data(batch_size: int,
 def collect_kernel_time_us(cpu_proposer,
                            gpu_v1_proposer,
                            gpu_v2_proposer,
+                           gpu_v3_proposer,
                            cpu_tensors,
                            gpu_tensors,
                            num_iters: int) -> Dict[str, float]:
@@ -171,11 +177,13 @@ def collect_kernel_time_us(cpu_proposer,
         cpu_proposer.run(*cpu_tensors)
         gpu_v1_proposer.run(*gpu_tensors)
         gpu_v2_proposer.run(*gpu_tensors)
-    paddle.device.cuda.synchronize()
+        gpu_v3_proposer.run(*gpu_tensors)
+    paddle.device.synchronize()
 
     cpu_vals: List[float] = []
     v1_vals: List[float] = []
     v2_vals: List[float] = []
+    v3_vals: List[float] = []
 
     for _ in range(num_iters):
         sys.stdout.flush()
@@ -186,7 +194,8 @@ def collect_kernel_time_us(cpu_proposer,
         cpu_proposer.run(*cpu_tensors)
         gpu_v1_proposer.run(*gpu_tensors)
         gpu_v2_proposer.run(*gpu_tensors)
-        paddle.device.cuda.synchronize()
+        gpu_v3_proposer.run(*gpu_tensors)
+        paddle.device.synchronize()
 
         os.dup2(saved_stdout, 1)
         os.close(saved_stdout)
@@ -197,15 +206,17 @@ def collect_kernel_time_us(cpu_proposer,
         cpu_vals.extend(extract_timing_us(captured, "NGRAM_TIMING_CPU_KERNEL_US"))
         v1_vals.extend(extract_timing_us(captured, "NGRAM_TIMING_GPU_V1_KERNEL_US"))
         v2_vals.extend(extract_timing_us(captured, "NGRAM_TIMING_GPU_KERNEL_US"))
+        v3_vals.extend(extract_timing_us(captured, "NGRAM_TIMING_GPU_V3_KERNEL_US"))
 
     return {
         "kernel_time_cpu_us": float(np.mean(cpu_vals)) if cpu_vals else 0.0,
         "kernel_time_gpu_v1_us": float(np.mean(v1_vals)) if v1_vals else 0.0,
         "kernel_time_gpu_v2_us": float(np.mean(v2_vals)) if v2_vals else 0.0,
+        "kernel_time_gpu_v3_us": float(np.mean(v3_vals)) if v3_vals else 0.0,
     }
 
 
-def parse_ncu_csv_output(output: str) -> Dict[str, float]:
+def parse_ncu_csv_output(output: str, kernel_filter: str = "find_candidate") -> Dict[str, float]:
     lines = [ln for ln in output.splitlines() if ln.strip()]
     if not lines:
         return {}
@@ -225,6 +236,7 @@ def parse_ncu_csv_output(output: str) -> Dict[str, float]:
     try:
         metric_name_idx = header_cols.index("Metric Name")
         metric_value_idx = header_cols.index("Metric Value")
+        kernel_name_idx = header_cols.index("Kernel Name") if "Kernel Name" in header_cols else -1
     except ValueError:
         return {}
 
@@ -233,6 +245,10 @@ def parse_ncu_csv_output(output: str) -> Dict[str, float]:
         row = next(csv.reader([ln]))
         if len(row) <= max(metric_name_idx, metric_value_idx):
             continue
+        # Filter to only the target kernel rows.
+        if kernel_name_idx >= 0 and len(row) > kernel_name_idx:
+            if kernel_filter and kernel_filter not in row[kernel_name_idx]:
+                continue
         metric_name = row[metric_name_idx].strip()
         metric_value = safe_float(row[metric_value_idx])
         if metric_name:
@@ -253,16 +269,13 @@ def collect_ncu_metrics(version: str,
         "sm__warps_active.avg.pct_of_peak_sustained_active",
         "dram__throughput.avg.pct_of_peak_sustained_elapsed",
         "smsp__sass_average_branch_targets_threads_uniform.pct",
-        "smsp__inst_executed_op_global_atom.sum",
-        "smsp__inst_executed.sum",
     ]
 
     cmd = [
         "ncu",
         "--csv",
         "-f",
-        "--kernel-name",
-        "find_candidate",
+        "--target-processes", "all",
         "--metrics",
         ",".join(metrics_to_collect),
         sys.executable,
@@ -285,6 +298,9 @@ def collect_ncu_metrics(version: str,
         str(max_draft_tokens),
     ]
 
+    if sys.platform == "win32":
+        cmd = ["cmd", "/c"] + cmd
+
     proc = subprocess.run(cmd, capture_output=True, text=True)
     output = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
@@ -293,25 +309,21 @@ def collect_ncu_metrics(version: str,
             "sm_occupancy_pct": 0.0,
             "memory_throughput_pct": 0.0,
             "branch_efficiency_pct": 0.0,
-            "atomic_ratio_pct": 0.0,
         }
 
     raw = parse_ncu_csv_output(output)
-    atom = raw.get("smsp__inst_executed_op_global_atom.sum", 0.0)
-    total_inst = raw.get("smsp__inst_executed.sum", 0.0)
-    atomic_ratio_pct = (atom / total_inst * 100.0) if total_inst > 0 else 0.0
 
     return {
         "sm_occupancy_pct": raw.get("sm__warps_active.avg.pct_of_peak_sustained_active", 0.0),
         "memory_throughput_pct": raw.get("dram__throughput.avg.pct_of_peak_sustained_elapsed", 0.0),
         "branch_efficiency_pct": raw.get("smsp__sass_average_branch_targets_threads_uniform.pct", 0.0),
-        "atomic_ratio_pct": atomic_ratio_pct,
     }
 
 
 def run_single_setting(cpu_proposer,
                        gpu_v1_proposer,
                        gpu_v2_proposer,
+                       gpu_v3_proposer,
                        batch_size: int,
                        seq_len: int,
                        step_idx: int,
@@ -336,6 +348,7 @@ def run_single_setting(cpu_proposer,
         cpu_proposer=cpu_proposer,
         gpu_v1_proposer=gpu_v1_proposer,
         gpu_v2_proposer=gpu_v2_proposer,
+        gpu_v3_proposer=gpu_v3_proposer,
         cpu_tensors=cpu_tensors,
         gpu_tensors=gpu_tensors,
         num_iters=num_iters,
@@ -345,12 +358,13 @@ def run_single_setting(cpu_proposer,
         result.update({
             "sm_occupancy_gpu_v1_pct": 0.0,
             "sm_occupancy_gpu_v2_pct": 0.0,
+            "sm_occupancy_gpu_v3_pct": 0.0,
             "memory_throughput_gpu_v1_pct": 0.0,
             "memory_throughput_gpu_v2_pct": 0.0,
+            "memory_throughput_gpu_v3_pct": 0.0,
             "branch_efficiency_gpu_v1_pct": 0.0,
             "branch_efficiency_gpu_v2_pct": 0.0,
-            "atomic_ratio_gpu_v1_pct": 0.0,
-            "atomic_ratio_gpu_v2_pct": 0.0,
+            "branch_efficiency_gpu_v3_pct": 0.0,
         })
         return result
 
@@ -376,15 +390,27 @@ def run_single_setting(cpu_proposer,
         max_draft_tokens=max_draft_tokens,
     )
 
+    v3 = collect_ncu_metrics(
+        version="v3",
+        batch_size=batch_size,
+        seq_len=seq_len,
+        step_idx=step_idx,
+        threshold=threshold,
+        hit_type=hit_type,
+        max_ngram_size=max_ngram_size,
+        max_draft_tokens=max_draft_tokens,
+    )
+
     result.update({
         "sm_occupancy_gpu_v1_pct": v1["sm_occupancy_pct"],
         "sm_occupancy_gpu_v2_pct": v2["sm_occupancy_pct"],
+        "sm_occupancy_gpu_v3_pct": v3["sm_occupancy_pct"],
         "memory_throughput_gpu_v1_pct": v1["memory_throughput_pct"],
         "memory_throughput_gpu_v2_pct": v2["memory_throughput_pct"],
+        "memory_throughput_gpu_v3_pct": v3["memory_throughput_pct"],
         "branch_efficiency_gpu_v1_pct": v1["branch_efficiency_pct"],
         "branch_efficiency_gpu_v2_pct": v2["branch_efficiency_pct"],
-        "atomic_ratio_gpu_v1_pct": v1["atomic_ratio_pct"],
-        "atomic_ratio_gpu_v2_pct": v2["atomic_ratio_pct"],
+        "branch_efficiency_gpu_v3_pct": v3["branch_efficiency_pct"],
     })
 
     return result
@@ -396,29 +422,30 @@ def run_all_experiments(num_iters: int,
                         max_draft_tokens: int,
                         skip_ncu: bool) -> Dict[str, Dict[str, Dict[str, float]]]:
     import paddle
-    from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPU, NgramProposerGPUV1
+    from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPUV2, NgramProposerGPUV1, NgramProposerGPUV3
 
     paddle.set_device("gpu")
     cpu_proposer = NgramProposerCPU(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
     gpu_v1_proposer = NgramProposerGPUV1(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
-    gpu_v2_proposer = NgramProposerGPU(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
+    gpu_v2_proposer = NgramProposerGPUV2(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
+    gpu_v3_proposer = NgramProposerGPUV3(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
 
     groups = {
         "seq_len": {
-            "x_values": [1024, 4096, 16384, 65536, 131072, 262144],
-            "fixed": {"batch_size": 1, "threshold": 128, "hit_type": "low_input"},
+            "x_values": [1024, 4096, 16384, 65536, 131072],
+            "fixed": {"batch_size": 16, "threshold": 512, "hit_type": "low_input"},
         },
         "batch_size": {
-            "x_values": [1, 2, 4, 8, 16, 32],
-            "fixed": {"seq_len": 131072, "threshold": 128, "hit_type": "low_input"},
+            "x_values": [1, 8, 32, 128, 512],
+            "fixed": {"seq_len": 16384, "threshold": 8192, "hit_type": "low_input"},
         },
         "ngram": {
             "x_values": ["high_input", "high_pre", "low_input", "low_pre", "none"],
-            "fixed": {"batch_size": 1, "seq_len": 65536, "threshold": 128},
+            "fixed": {"batch_size": 16, "seq_len": 32768, "threshold": 512},
         },
         "threshold": {
-            "x_values": [32, 64, 128, 256],
-            "fixed": {"batch_size": 1, "seq_len": 131072, "hit_type": "low_input"},
+            "x_values": [16, 32, 64, 128, 256],
+            "fixed": {"batch_size": 8, "seq_len": 32768, "hit_type": "low_input"},
         },
     }
 
@@ -449,6 +476,7 @@ def run_all_experiments(num_iters: int,
                 cpu_proposer=cpu_proposer,
                 gpu_v1_proposer=gpu_v1_proposer,
                 gpu_v2_proposer=gpu_v2_proposer,
+                gpu_v3_proposer=gpu_v3_proposer,
                 batch_size=cfg["batch_size"],
                 seq_len=cfg["seq_len"],
                 step_idx=step_idx,
@@ -483,14 +511,16 @@ def save_csv(results: Dict[str, Dict[str, Dict[str, float]]], out_csv: str) -> N
         "kernel_time_cpu_us",
         "kernel_time_gpu_v1_us",
         "kernel_time_gpu_v2_us",
+        "kernel_time_gpu_v3_us",
         "sm_occupancy_gpu_v1_pct",
         "sm_occupancy_gpu_v2_pct",
+        "sm_occupancy_gpu_v3_pct",
         "memory_throughput_gpu_v1_pct",
         "memory_throughput_gpu_v2_pct",
+        "memory_throughput_gpu_v3_pct",
         "branch_efficiency_gpu_v1_pct",
         "branch_efficiency_gpu_v2_pct",
-        "atomic_ratio_gpu_v1_pct",
-        "atomic_ratio_gpu_v2_pct",
+        "branch_efficiency_gpu_v3_pct",
     ]
 
     with open(out_csv, "w", newline="", encoding="utf-8") as f:
@@ -504,20 +534,23 @@ def add_grouped_bars(ax,
                      ys_a: List[float],
                      ys_b: List[float],
                      ys_c: List[float] = None,
+                     ys_d: List[float] = None,
                      legend_a: str = "A",
                      legend_b: str = "B",
                      legend_c: str = "C",
+                     legend_d: str = "D",
                      ylabel: str = "") -> None:
     x = np.arange(len(labels))
-    width = 0.25 if ys_c is not None else 0.35
+    n = 2 + (1 if ys_c is not None else 0) + (1 if ys_d is not None else 0)
+    width = 0.8 / n
+    offset = -width * (n - 1) / 2
 
-    if ys_c is None:
-        ax.bar(x - width / 2, ys_a, width=width, label=legend_a)
-        ax.bar(x + width / 2, ys_b, width=width, label=legend_b)
-    else:
-        ax.bar(x - width, ys_a, width=width, label=legend_a)
-        ax.bar(x, ys_b, width=width, label=legend_b)
-        ax.bar(x + width, ys_c, width=width, label=legend_c)
+    ax.bar(x + offset, ys_a, width=width, label=legend_a)
+    ax.bar(x + offset + width, ys_b, width=width, label=legend_b)
+    if ys_c is not None:
+        ax.bar(x + offset + 2 * width, ys_c, width=width, label=legend_c)
+    if ys_d is not None:
+        ax.bar(x + offset + 3 * width, ys_d, width=width, label=legend_d)
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, rotation=25, ha="right")
@@ -537,7 +570,7 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
         "threshold": "Group 4: threshold",
     }
 
-    fig, axes = plt.subplots(4, 5, figsize=(28, 18), constrained_layout=True)
+    fig, axes = plt.subplots(4, 4, figsize=(24, 18), constrained_layout=True)
 
     for row_idx, group_name in enumerate(group_display_order):
         settings = list(results[group_name].keys())
@@ -546,7 +579,7 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
 
         vals = [results[group_name][k] for k in settings]
 
-        # 1. Kernel time (CPU + GPU v1 + GPU v2)
+        # 1. Kernel time (CPU + GPU v1 + GPU v2 + GPU v3)
         ax = axes[row_idx, 0]
         add_grouped_bars(
             ax,
@@ -554,9 +587,11 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             ys_a=[v["kernel_time_cpu_us"] for v in vals],
             ys_b=[v["kernel_time_gpu_v1_us"] for v in vals],
             ys_c=[v["kernel_time_gpu_v2_us"] for v in vals],
+            ys_d=[v["kernel_time_gpu_v3_us"] for v in vals],
             legend_a="CPU",
             legend_b="GPU v1",
             legend_c="GPU v2",
+            legend_d="GPU v3",
             ylabel="Kernel Time (us, log scale)",
         )
         ax.set_yscale('log')
@@ -569,8 +604,10 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             labels=settings,
             ys_a=[v["sm_occupancy_gpu_v1_pct"] for v in vals],
             ys_b=[v["sm_occupancy_gpu_v2_pct"] for v in vals],
+            ys_c=[v["sm_occupancy_gpu_v3_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
+            legend_c="GPU v3",
             ylabel="SM Occupancy (%)",
         )
         ax.set_title(f"{group_titles[group_name]} - SM Occupancy")
@@ -582,8 +619,10 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             labels=settings,
             ys_a=[v["memory_throughput_gpu_v1_pct"] for v in vals],
             ys_b=[v["memory_throughput_gpu_v2_pct"] for v in vals],
+            ys_c=[v["memory_throughput_gpu_v3_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
+            legend_c="GPU v3",
             ylabel="Memory Throughput (% peak)",
         )
         ax.set_title(f"{group_titles[group_name]} - Memory Throughput")
@@ -595,26 +634,15 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             labels=settings,
             ys_a=[v["branch_efficiency_gpu_v1_pct"] for v in vals],
             ys_b=[v["branch_efficiency_gpu_v2_pct"] for v in vals],
+            ys_c=[v["branch_efficiency_gpu_v3_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
+            legend_c="GPU v3",
             ylabel="Branch Efficiency (%)",
         )
         ax.set_title(f"{group_titles[group_name]} - Branch Efficiency")
 
-        # 5. Atomic ratio
-        ax = axes[row_idx, 4]
-        add_grouped_bars(
-            ax,
-            labels=settings,
-            ys_a=[v["atomic_ratio_gpu_v1_pct"] for v in vals],
-            ys_b=[v["atomic_ratio_gpu_v2_pct"] for v in vals],
-            legend_a="GPU v1",
-            legend_b="GPU v2",
-            ylabel="Atomic Ops Ratio (%)",
-        )
-        ax.set_title(f"{group_titles[group_name]} - Atomic Ratio")
-
-    fig.suptitle("Ngram Match Profiling: CPU Baseline vs GPU v1/v2", fontsize=18)
+    fig.suptitle("Ngram Match Profiling: CPU Baseline vs GPU v1/v2/v3", fontsize=18)
     fig.savefig(out_png, dpi=150, bbox_inches="tight")
     plt.close(fig)
 

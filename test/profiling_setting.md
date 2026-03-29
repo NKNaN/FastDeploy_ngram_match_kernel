@@ -127,3 +127,42 @@ ncu 的 kernel name filter 使用正则 find_candidate 匹配两个版本的 ker
 ncu 运行慢：约 48 次 ncu 调用（4组 × ~6设置 × 2 GPU版本），--skip-ncu 可加速调试
 内存：最大配置 batch=32 × seq=128K × int64 ≈ 32MB，GPU 内存足够
 threshold 环境变量：每次切换 threshold 实验设置时需更新 os.environ
+
+## revise setting
+
+你现在最需要先调整的是 threshold。因为你把 batch_size 扫到 512，但很多组里 threshold 还是 128，这会让大量 batch 在预算上被提前截断或直接跳过。这样 batch_size 组测出来的就不再是 batch 扩展性，而是 “threshold 不够大时的退化行为”。
+
+我建议这四组这么设：
+
+seq_len 组
+固定 batch_size = 16，threshold = 512，hit_type = "low_input"。
+原因是这组主要想看序列长度增长对搜索成本的影响。batch_size=32 也能跑，但到 128k 时总内存和总工作量会偏大，容易把结果带向整体吞吐/内存压力，不够干净。16 更稳一些。threshold=512 足够高，不会太早干扰结果。
+
+batch_size 组
+固定 seq_len = 16384 或 32768，threshold = 8192，hit_type = "low_input"。
+这组最忌讳 seq_len=131072 再配 batch_size=512，那样总数据量太重，测出来更像显存和全局内存带宽压力。想看 batch 扩展，16k 或 32k 更合适。
+这里 threshold 最好设得“足够大”，经验上至少满足​
+
+如果你 max_draft_tokens = 10，batch_size_max = 512，那最小也得 
+512
+×
+11
+=
+5632
+512×11=5632，所以我建议直接取 8192。
+
+ngram 组
+固定 batch_size = 16，seq_len = 32768，threshold = 512。
+这组是看命中模式差异，不需要特别大的 batch，也不需要极长序列。32k 已经足够把 high_input / high_pre / low_input / low_pre / none 的差异拉出来。threshold 继续保持高一些，避免把 ngram 命中差异和 token budget 混在一起。
+
+threshold 组
+固定 batch_size = 8 或 16，seq_len = 32768，hit_type = "low_input"。
+这组要看的是 threshold 本身的影响，所以 batch_size 不能太大。你现在如果固定 batch_size=32，再扫 [16, 32, 64, 128, 256]，前两个点会非常“退化”，因为连 batch 的 base token 都快放不下了，图会很难解释。
+如果你保留最小 threshold 为 16，那我更建议固定 batch_size = 8。这样小 threshold 仍然有压力，但不会一上来就进入明显失真区。
+
+如果要我给一套可以直接落地的推荐值，我会用这套：
+
+seq_len: fixed {batch_size: 16, threshold: 512, hit_type: "low_input"}
+batch_size: fixed {seq_len: 16384, threshold: 8192, hit_type: "low_input"}
+ngram: fixed {batch_size: 16, seq_len: 32768, threshold: 512}
+threshold: fixed {batch_size: 8, seq_len: 32768, hit_type: "low_input"}
