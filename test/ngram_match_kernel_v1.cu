@@ -1,6 +1,7 @@
 // Naive single-thread GPU kernel for ngram_match (GPU v1 baseline).
 // Identical logic to the CPU find_candidate_pred_tokens, but runs as a
 // CUDA kernel with <<<1, 1>>> - one thread doing all the work on the GPU.
+// Adapted for new API: pre_ids -> token_ids_all + prompt_lens
 
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -17,7 +18,8 @@ __device__ int d_sum_v1(const int *value, int num) {
 
 __global__ void find_candidate_pred_tokens_kernel_v1(const int64_t *input_ids,
                                                      const int64_t *input_ids_len,
-                                                     const int64_t *pre_ids,
+                                                     const int64_t *token_ids_all,
+                                                     const int64_t *prompt_lens,
                                                      const int64_t *step_idx,
                                                      const int *draft_token_num,
                                                      int64_t *draft_tokens,
@@ -26,7 +28,7 @@ __global__ void find_candidate_pred_tokens_kernel_v1(const int64_t *input_ids,
                                                      int32_t *seq_lens_decoder,
                                                      int64_t *max_dec_len,
                                                      int64_t input_ids_stride,
-                                                     int64_t pre_ids_stride,
+                                                     int64_t max_model_len,
                                                      int64_t draft_tokens_stride,
                                                      int64_t max_batch_size,
                                                      int max_ngram_size,
@@ -54,7 +56,8 @@ __global__ void find_candidate_pred_tokens_kernel_v1(const int64_t *input_ids,
 
         const int64_t *cur_input_ids = input_ids + batch_idx * input_ids_stride;
         int64_t *cur_draft_tokens = draft_tokens + batch_idx * draft_tokens_stride;
-        const int64_t *cur_pre_ids = pre_ids + batch_idx * pre_ids_stride;
+        // New API: generated tokens start at prompt_lens[batch_idx] within token_ids_all
+        const int64_t *cur_pre_ids = token_ids_all + batch_idx * max_model_len + prompt_lens[batch_idx];
         const int64_t cur_step_idx = step_idx[batch_idx];
         const int64_t cur_input_ids_len = input_ids_len[batch_idx];
 
@@ -106,7 +109,7 @@ __global__ void find_candidate_pred_tokens_kernel_v1(const int64_t *input_ids,
             }
 
             if (!match_input) {
-                // Search in pre_ids
+                // Search in pre_ids (generated tokens)
                 for (int64_t i = 0; i <= cur_step_idx - ngram_size; ++i) {
                     bool match = true;
                     for (int j = 0; j < ngram_size; j++) {
@@ -138,7 +141,8 @@ __global__ void find_candidate_pred_tokens_kernel_v1(const int64_t *input_ids,
 extern "C" void LaunchNgramMatchKernelV1(
     const int64_t *input_ids,
     const int64_t *input_ids_len,
-    const int64_t *pre_ids,
+    const int64_t *token_ids_all,
+    const int64_t *prompt_lens,
     const int64_t *step_idx,
     const int *draft_token_num,
     int64_t *draft_tokens,
@@ -147,7 +151,7 @@ extern "C" void LaunchNgramMatchKernelV1(
     int32_t *seq_lens_decoder,
     int64_t *max_dec_len,
     int64_t input_ids_stride,
-    int64_t pre_ids_stride,
+    int64_t max_model_len,
     int64_t draft_tokens_stride,
     int64_t max_batch_size,
     int max_ngram_size,
@@ -160,9 +164,9 @@ extern "C" void LaunchNgramMatchKernelV1(
     cudaEventRecord(ev_start);
 
     find_candidate_pred_tokens_kernel_v1<<<1, 1>>>(
-        input_ids, input_ids_len, pre_ids, step_idx, draft_token_num,
+        input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
         draft_tokens, seq_lens_this_time, seq_lens_encoder, seq_lens_decoder,
-        max_dec_len, input_ids_stride, pre_ids_stride, draft_tokens_stride,
+        max_dec_len, input_ids_stride, max_model_len, draft_tokens_stride,
         max_batch_size, max_ngram_size, max_draft_tokens, tokennum_threshold);
 
     cudaEventRecord(ev_stop);

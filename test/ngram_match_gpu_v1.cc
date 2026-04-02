@@ -1,5 +1,5 @@
 // PaddlePaddle custom op wrapper for GPU v1 (naive single-thread kernel).
-// Same interface as ngram_match_gpu.cc but calls LaunchNgramMatchKernelV1.
+// Adapted for new API: pre_ids -> token_ids_all + prompt_lens
 
 #include <iostream>
 #include <vector>
@@ -16,7 +16,8 @@
 extern "C" void LaunchNgramMatchKernelV1(
     const int64_t *input_ids,
     const int64_t *input_ids_len,
-    const int64_t *pre_ids,
+    const int64_t *token_ids_all,
+    const int64_t *prompt_lens,
     const int64_t *step_idx,
     const int *draft_token_num,
     int64_t *draft_tokens,
@@ -25,7 +26,7 @@ extern "C" void LaunchNgramMatchKernelV1(
     int32_t *seq_lens_decoder,
     int64_t *max_dec_len,
     int64_t input_ids_stride,
-    int64_t pre_ids_stride,
+    int64_t max_model_len,
     int64_t draft_tokens_stride,
     int64_t max_batch_size,
     int max_ngram_size,
@@ -34,7 +35,8 @@ extern "C" void LaunchNgramMatchKernelV1(
 
 void NgramMatchCUDAV1Launch(const paddle::Tensor &input_ids,
         const paddle::Tensor &input_ids_len,
-        const paddle::Tensor &pre_ids,
+        const paddle::Tensor &token_ids_all,
+        const paddle::Tensor &prompt_lens,
         const paddle::Tensor &step_idx,
         const paddle::Tensor &draft_token_num,
         const paddle::Tensor &draft_tokens,
@@ -48,8 +50,7 @@ void NgramMatchCUDAV1Launch(const paddle::Tensor &input_ids,
     auto input_ids_shape = input_ids.shape();
     const int64_t input_ids_stride = input_ids_shape[1];
 
-    auto pre_ids_shape = pre_ids.shape();
-    const int64_t pre_ids_stride = pre_ids_shape[1];
+    const int64_t max_model_len = token_ids_all.shape()[1];
 
     auto draft_tokens_shape = draft_tokens.shape();
     const int64_t draft_tokens_stride = draft_tokens_shape[1];
@@ -65,7 +66,8 @@ void NgramMatchCUDAV1Launch(const paddle::Tensor &input_ids,
     LaunchNgramMatchKernelV1(
         input_ids.data<int64_t>(),
         input_ids_len.data<int64_t>(),
-        pre_ids.data<int64_t>(),
+        token_ids_all.data<int64_t>(),
+        prompt_lens.data<int64_t>(),
         step_idx.data<int64_t>(),
         draft_token_num.data<int>(),
         const_cast<int64_t *>(draft_tokens.data<int64_t>()),
@@ -74,7 +76,7 @@ void NgramMatchCUDAV1Launch(const paddle::Tensor &input_ids,
         const_cast<int32_t *>(seq_lens_decoder.data<int32_t>()),
         const_cast<int64_t *>(max_dec_len.data<int64_t>()),
         input_ids_stride,
-        pre_ids_stride,
+        max_model_len,
         draft_tokens_stride,
         max_batch_size,
         max_ngram_size,
@@ -85,7 +87,8 @@ void NgramMatchCUDAV1Launch(const paddle::Tensor &input_ids,
 PD_BUILD_STATIC_OP(ngram_match_gpu_v1)
         .Inputs({"input_ids",
                 "input_ids_len",
-                "pre_ids",
+                "token_ids_all",
+                "prompt_lens",
                 "step_idx",
                 "draft_token_num",
                 "draft_tokens",

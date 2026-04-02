@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+// Adapted for new API: pre_ids -> token_ids_all + prompt_lens
+
 #include <iostream>
 #include <vector>
 #include <string>
@@ -34,7 +36,8 @@ int sum(const int *value, int num) {
 
 void find_candidate_pred_tokens(const int64_t *input_ids,
         const int64_t *input_ids_len,
-        const int64_t *pre_ids,
+        const int64_t *token_ids_all,
+        const int64_t *prompt_lens,
         const int64_t *step_idx,
         const int *draft_token_num,
         int64_t *draft_tokens,
@@ -43,7 +46,7 @@ void find_candidate_pred_tokens(const int64_t *input_ids,
         int32_t *seq_lens_decoder,
         int64_t *max_dec_len,
         int64_t input_ids_stride,
-        int64_t pre_ids_stride,
+        int64_t max_model_len,
         int64_t draft_tokens_stride,
         int64_t max_batch_size,
         int max_ngram_size = 3,
@@ -68,11 +71,11 @@ void find_candidate_pred_tokens(const int64_t *input_ids,
             seq_lens_this_time[batch_idx] = 0;
             continue;
         }
-        // printf("bid: %d. enc: %d. dec. %d\n", batch_idx, seq_lens_encoder[batch_idx], seq_lens_decoder[batch_idx]);
 
         const int64_t *cur_input_ids = input_ids + batch_idx * input_ids_stride;
         int64_t *cur_draft_tokens = draft_tokens + batch_idx * draft_tokens_stride;
-        const int64_t *cur_pre_ids = pre_ids + batch_idx * pre_ids_stride;
+        // New API: generated tokens start at prompt_lens[batch_idx] within token_ids_all
+        const int64_t *cur_pre_ids = token_ids_all + batch_idx * max_model_len + prompt_lens[batch_idx];
         const int64_t cur_step_idx = step_idx[batch_idx];
         const int64_t cur_input_ids_len = input_ids_len[batch_idx];
         seq_lens_this_time[batch_idx] = 1;
@@ -122,7 +125,6 @@ void find_candidate_pred_tokens(const int64_t *input_ids,
                     ngram_size = 0;
                     match_input = true;
                     break;
-                    // }
                 }
             }
             if (!match_input) {
@@ -157,7 +159,8 @@ void find_candidate_pred_tokens(const int64_t *input_ids,
 
 void NgramMatch(const paddle::Tensor &input_ids,
         const paddle::Tensor &input_ids_len,
-        const paddle::Tensor &pre_ids,
+        const paddle::Tensor &token_ids_all,
+        const paddle::Tensor &prompt_lens,
         const paddle::Tensor &step_idx,
         const paddle::Tensor &draft_token_num,
         const paddle::Tensor &draft_tokens,
@@ -171,8 +174,8 @@ void NgramMatch(const paddle::Tensor &input_ids,
     auto input_ids_shape = input_ids.shape();
     const int64_t input_ids_stride = input_ids_shape[1];
 
-    auto pre_ids_shape = pre_ids.shape();
-    const int64_t pre_ids_stride = pre_ids_shape[1];
+    // max_model_len = token_ids_all.shape()[1] (prompt + generated tokens)
+    const int64_t max_model_len = token_ids_all.shape()[1];
 
     auto draft_tokens_shape = draft_tokens.shape();
     const int64_t draft_tokens_stride = draft_tokens_shape[1];
@@ -182,7 +185,8 @@ void NgramMatch(const paddle::Tensor &input_ids,
     auto _cpu_kernel_start = std::chrono::high_resolution_clock::now();
     find_candidate_pred_tokens(input_ids.data<int64_t>(),
             input_ids_len.data<int64_t>(),
-            pre_ids.data<int64_t>(),
+            token_ids_all.data<int64_t>(),
+            prompt_lens.data<int64_t>(),
             step_idx.data<int64_t>(),
             draft_token_num.data<int>(),
             const_cast<int64_t *>(draft_tokens.data<int64_t>()),
@@ -191,7 +195,7 @@ void NgramMatch(const paddle::Tensor &input_ids,
             const_cast<int32_t *>(seq_lens_decoder.data<int32_t>()),
             const_cast<int64_t *>(max_dec_len.data<int64_t>()),
             input_ids_stride,
-            pre_ids_stride,
+            max_model_len,
             draft_tokens_stride,
             max_batch_size,
             max_ngram_size,
@@ -203,17 +207,19 @@ void NgramMatch(const paddle::Tensor &input_ids,
 }
 
 PD_BUILD_STATIC_OP(ngram_match_cpu)
-        .Inputs({"input_ids",
-                "input_ids_len",
-                "pre_ids",
-                "step_idx",
-                "draft_token_num",
-                "draft_tokens",
-                "seq_lens_this_time",
-                "seq_lens_encoder",
-                "seq_lens_decoder",
-                "max_dec_len"})
-        .Attrs({"max_ngram_size: int", "max_draft_tokens: int"})
-        .Outputs({"draft_tokens_out", "seq_lens_this_time_out"})
-        .SetKernelFn(PD_KERNEL(NgramMatch))
-        .SetInplaceMap({{"draft_tokens", "draft_tokens_out"}, {"seq_lens_this_time", "seq_lens_this_time_out"}});
+    .Inputs({"input_ids",
+             "input_ids_len",
+             "token_ids_all",
+             "prompt_lens",
+             "step_idx",
+             "draft_token_num",
+             "draft_tokens",
+             "seq_lens_this_time",
+             "seq_lens_encoder",
+             "seq_lens_decoder",
+             "max_dec_len"})
+    .Attrs({"max_ngram_size: int", "max_draft_tokens: int"})
+    .Outputs({"draft_tokens_out", "seq_lens_this_time_out"})
+    .SetKernelFn(PD_KERNEL(NgramMatch))
+    .SetInplaceMap({{"draft_tokens", "draft_tokens_out"},
+                    {"seq_lens_this_time", "seq_lens_this_time_out"}});

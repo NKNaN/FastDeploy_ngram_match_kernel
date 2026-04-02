@@ -1,3 +1,6 @@
+// GPU v2 kernel: 1024-thread single-block parallel ngram search.
+// Adapted for new API: pre_ids -> token_ids_all + prompt_lens
+
 #include <iostream>
 #include <vector>
 #include <string>
@@ -39,7 +42,8 @@ __device__ void sliding_window_search(const int64_t* cur_input_ids,
 template <int NUM_THREADS>
 __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                                                   const int64_t *input_ids_len,
-                                                  const int64_t *pre_ids,
+                                                  const int64_t *token_ids_all,
+                                                  const int64_t *prompt_lens,
                                                   const int64_t *step_idx,
                                                   const int *draft_token_num,
                                                   int64_t *draft_tokens,
@@ -48,7 +52,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                                                   int32_t *seq_lens_decoder,
                                                   int64_t *max_dec_len,
                                                   int64_t input_ids_stride,
-                                                  int64_t pre_ids_stride,
+                                                  int64_t max_model_len,
                                                   int64_t draft_tokens_stride,
                                                   int64_t max_batch_size,
                                                   int max_ngram_size,
@@ -84,18 +88,18 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                 seq_lens_this_time[batch_idx] = 0;
                 shared_skip_batch = true;
             }
-            
+
             if (!shared_skip_batch) {
                 seq_lens_this_time[batch_idx] = 1;
                 unprocessed_batch_size--;
-        
+
                 auto sum_token_num = sum(seq_lens_this_time, batch_idx);
 
                 if (sum_token_num + shared_max_draft_tokens + unprocessed_batch_size > threshold) {
                     int tmp_max_draft_tokens = threshold - sum_token_num - unprocessed_batch_size;
                     shared_max_draft_tokens = tmp_max_draft_tokens < shared_max_draft_tokens ? tmp_max_draft_tokens : shared_max_draft_tokens;
                 }
-        
+
                 if (sum_token_num + unprocessed_batch_size >= threshold - 1) {
                     shared_skip_batch = true;
                 }
@@ -106,10 +110,11 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
         if (!shared_skip_batch) {
             const int64_t *cur_input_ids = input_ids + batch_idx * input_ids_stride;
             int64_t *cur_draft_tokens = draft_tokens + batch_idx * draft_tokens_stride;
-            const int64_t *cur_pre_ids = pre_ids + batch_idx * pre_ids_stride;
+            // New API: generated tokens start at prompt_lens[batch_idx] within token_ids_all
+            const int64_t *cur_pre_ids = token_ids_all + batch_idx * max_model_len + prompt_lens[batch_idx];
             const int64_t cur_step_idx = step_idx[batch_idx];
             const int64_t cur_input_ids_len = input_ids_len[batch_idx];
-            
+
             for (int ngram_size = max_ngram_size; ngram_size > 0; --ngram_size) {
                 if (cur_step_idx < ngram_size) {
                     continue;
@@ -126,7 +131,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                                       tid,
                                       ngram_size);
                 __syncthreads();
-                
+
                 if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
                     if (tid == 0) {
                         int64_t start_idx = shared_match_idx + ngram_size;
@@ -134,7 +139,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                         int64_t end_idx = end_idx_cand < cur_input_ids_len ? end_idx_cand : cur_input_ids_len;
                         if (start_idx < end_idx) {
                             int64_t cur_draft_token_num = end_idx - start_idx;
-        
+
                             seq_lens_this_time[batch_idx] = cur_draft_token_num + 1;
                             memcpy(cur_draft_tokens + 1, cur_input_ids + start_idx, sizeof(int64_t) * cur_draft_token_num);
                         }
@@ -153,7 +158,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                                       tid,
                                       ngram_size);
                 __syncthreads();
-                
+
                 if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
                     if (tid == 0) {
                         int64_t start_idx = shared_match_idx + ngram_size;
@@ -161,7 +166,7 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
                         int64_t end_idx = end_idx_cand < cur_step_idx ? end_idx_cand : cur_step_idx;
                         if (start_idx < end_idx) {
                             int64_t cur_draft_token_num = end_idx - start_idx;
-        
+
                             seq_lens_this_time[batch_idx] = cur_draft_token_num + 1;
                             memcpy(cur_draft_tokens + 1, cur_pre_ids + start_idx, sizeof(int64_t) * cur_draft_token_num);
                         }
@@ -177,7 +182,8 @@ __global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
 extern "C" void LaunchNgramMatchKernel(
     const int64_t *input_ids,
     const int64_t *input_ids_len,
-    const int64_t *pre_ids,
+    const int64_t *token_ids_all,
+    const int64_t *prompt_lens,
     const int64_t *step_idx,
     const int *draft_token_num,
     int64_t *draft_tokens,
@@ -186,14 +192,14 @@ extern "C" void LaunchNgramMatchKernel(
     int32_t *seq_lens_decoder,
     int64_t *max_dec_len,
     int64_t input_ids_stride,
-    int64_t pre_ids_stride,
+    int64_t max_model_len,
     int64_t draft_tokens_stride,
     int64_t max_batch_size,
     int max_ngram_size,
     int max_draft_tokens,
     int tokennum_threshold) {
 
-    const int NTHREADS = 1024; 
+    const int NTHREADS = 1024;
     dim3 blockSize(NTHREADS);
 
     cudaEvent_t _ev_start, _ev_stop;
@@ -204,7 +210,8 @@ extern "C" void LaunchNgramMatchKernel(
     find_candidate_pred_tokens_kernel_impl<NTHREADS><<<1, blockSize>>>(
         input_ids,
         input_ids_len,
-        pre_ids,
+        token_ids_all,
+        prompt_lens,
         step_idx,
         draft_token_num,
         draft_tokens,
@@ -213,7 +220,7 @@ extern "C" void LaunchNgramMatchKernel(
         seq_lens_decoder,
         max_dec_len,
         input_ids_stride,
-        pre_ids_stride,
+        max_model_len,
         draft_tokens_stride,
         max_batch_size,
         max_ngram_size,

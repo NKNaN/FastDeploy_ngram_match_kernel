@@ -1,3 +1,6 @@
+// GPU v3 kernel: multi-block parallel ngram search with threshold truncation.
+// Adapted for new API: pre_ids -> token_ids_all + prompt_lens
+
 #include <iostream>
 #include <vector>
 #include <string>
@@ -38,34 +41,13 @@ __device__ void sliding_window_search(const int64_t* cur_input_ids,
     }
 }
 
-template <int NUM_THREADS>
-__global__ void count_unprocessed_batch_size(int32_t *seq_lens_encoder,
-                                            int32_t *seq_lens_decoder,
-                                            int32_t *unprocessed_batch_size_global,
-                                            int64_t max_batch_size) {
-    int tid = threadIdx.x;
-
-    typedef cub::BlockReduce<int, NUM_THREADS> BlockReduce;
-    __shared__ typename BlockReduce::TempStorage temp_storage;
-
-    int is_unprocessed = 0;
-    if(tid < max_batch_size) {
-        if (seq_lens_encoder[tid] > 0 || seq_lens_decoder[tid] > 0) {
-            is_unprocessed = 1;
-        }
-    }
-
-    int unprocessed_batch_size = BlockReduce(temp_storage).Sum(is_unprocessed);
-    if (tid == 0) {
-        *unprocessed_batch_size_global = unprocessed_batch_size;
-    }
-}
 
 // count unprocessed in block 0, then run find_candidate in parallel
 template <int NUM_THREADS>
 __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                                                   const int64_t *input_ids_len,
-                                                  const int64_t *pre_ids,
+                                                  const int64_t *token_ids_all,
+                                                  const int64_t *prompt_lens,
                                                   const int64_t *step_idx,
                                                   const int *draft_token_num,
                                                   int64_t *draft_tokens,
@@ -76,7 +58,7 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                                                   int32_t *seq_lens_decoder,
                                                   int64_t *max_dec_len,
                                                   int64_t input_ids_stride,
-                                                  int64_t pre_ids_stride,
+                                                  int64_t max_model_len,
                                                   int64_t draft_tokens_stride,
                                                   int max_ngram_size,
                                                   int max_draft_tokens,
@@ -84,7 +66,7 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                                                   int64_t max_batch_size) {
     int tid = threadIdx.x;
     int bid = blockIdx.x;
-    
+
     // count unprocessed
     if (bid == 0) {
         typedef cub::BlockReduce<int, NUM_THREADS> BlockReduce;
@@ -103,11 +85,11 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
         }
         return;  // Block 0 exits after counting
     }
-    
+
     // find_candidate in parallel
     int actual_bid = bid - 1;
     if (actual_bid >= max_batch_size) return;
-    
+
     __shared__ bool skip;
     if (tid == 0) {
         skip = false;
@@ -134,7 +116,8 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
 
         const int64_t *cur_input_ids = input_ids + actual_bid * input_ids_stride;
         int64_t *cur_draft_tokens_tmp = draft_tokens_copy + actual_bid * draft_tokens_stride;
-        const int64_t *cur_pre_ids = pre_ids + actual_bid * pre_ids_stride;
+        // New API: generated tokens start at prompt_lens[actual_bid] within token_ids_all
+        const int64_t *cur_pre_ids = token_ids_all + actual_bid * max_model_len + prompt_lens[actual_bid];
         const int64_t cur_step_idx = step_idx[actual_bid];
         const int64_t cur_input_ids_len = input_ids_len[actual_bid];
 
@@ -143,7 +126,7 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                 continue;
             }
             const int64_t *ngram = cur_pre_ids + (cur_step_idx + 1 - ngram_size);
-            
+
             if (tid == 0) shared_match_idx = 0x7FFFFFFFFFFFFFFF;
             __syncthreads();
 
@@ -154,7 +137,7 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                                 tid,
                                 ngram_size);
             __syncthreads();
-            
+
             if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
                 if (tid == 0) {
                     int64_t start_idx = shared_match_idx + ngram_size;
@@ -179,7 +162,7 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                                 tid,
                                 ngram_size);
             __syncthreads();
-            
+
             if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
                 if (tid == 0) {
                     int64_t start_idx = shared_match_idx + ngram_size;
@@ -225,20 +208,19 @@ __global__ void truncate_candidate(const int64_t *step_idx,
             if (seq_lens_this_time[tid] > 1) allocating_token_num = seq_lens_this_time[tid]; // prefilling phase
         }
     }
-    // prefix sum to get unprocessed_batch_size for each seqence
-    // unprocessed_batch_size only decrease in decoding phase. i.e. only when seq_lens_this_time == 1
+    // prefix sum to get unprocessed_batch_size for each sequence
     typedef cub::BlockScan<int, NUM_THREADS> BlockScan;
     __shared__ typename BlockScan::TempStorage temp_storage_unprocessed_batch;
     int processed_batch_size;
     BlockScan(temp_storage_unprocessed_batch).InclusiveSum(is_processed, processed_batch_size);
-    
+
     __syncthreads();
-    
+
     // prefix sum to get sum_token_num
     __shared__ typename BlockScan::TempStorage temp_storage_sum_token;
     int sum_token_num;
     BlockScan(temp_storage_sum_token).InclusiveSum(allocating_token_num, sum_token_num);
-    
+
     // truncation
     if (is_processed && tid < max_batch_size) {
         sum_token_num = sum_token_num - allocating_token_num + 1; // roll back before find candidate (in decoding phase)
@@ -259,118 +241,12 @@ __global__ void truncate_candidate(const int64_t *step_idx,
     }
 }
 
-__global__ void find_candidate_pred_tokens_kernel_impl(const int64_t *input_ids,
-                                                  const int64_t *input_ids_len,
-                                                  const int64_t *pre_ids,
-                                                  const int64_t *step_idx,
-                                                  const int *draft_token_num,
-                                                  int64_t *draft_tokens,
-                                                  int64_t *draft_tokens_copy,
-                                                  int32_t *seq_lens_this_time, // record whether skip batch
-                                                  int32_t *seq_lens_this_time_copy, // record draft token num allocated in phase 1
-                                                  int32_t *seq_lens_encoder,
-                                                  int32_t *seq_lens_decoder,
-                                                  int64_t *max_dec_len,
-                                                  int64_t input_ids_stride,
-                                                  int64_t pre_ids_stride,
-                                                  int64_t draft_tokens_stride,
-                                                  int max_ngram_size,
-                                                  int max_draft_tokens) {
-    int tid = threadIdx.x;
-    int bid = blockIdx.x;
-    __shared__ bool skip;
-    if (tid == 0) {
-        skip = false;
-        if (seq_lens_encoder[bid] > 0) {
-            seq_lens_this_time_copy[bid] = seq_lens_this_time[bid];
-            skip = true;
-        } else if (seq_lens_decoder[bid] == 0) {
-            skip = true;
-            seq_lens_this_time_copy[bid] = 0;
-            seq_lens_this_time[bid] = 0;
-        }
-    }
-    __syncthreads();
-
-    if (!skip) {
-        __shared__ int64_t shared_match_idx;
-        if (tid == 0) {
-            int64_t draft_token_num_val = static_cast<int64_t>(draft_token_num[bid]);
-            int64_t remaining_len = max_dec_len[bid] - step_idx[bid] - 1;
-            max_draft_tokens = draft_token_num_val < remaining_len ? draft_token_num_val : remaining_len;
-            seq_lens_this_time_copy[bid] = 1;
-            seq_lens_this_time[bid] = 1;
-        }
-
-        const int64_t *cur_input_ids = input_ids + bid * input_ids_stride;
-        int64_t *cur_draft_tokens_tmp = draft_tokens_copy + bid * draft_tokens_stride;
-        const int64_t *cur_pre_ids = pre_ids + bid * pre_ids_stride;
-        const int64_t cur_step_idx = step_idx[bid];
-        const int64_t cur_input_ids_len = input_ids_len[bid];
-
-        for (int ngram_size = max_ngram_size; ngram_size > 0; --ngram_size) {
-            if (cur_step_idx < ngram_size) {
-                continue;
-            }
-            const int64_t *ngram = cur_pre_ids + (cur_step_idx + 1 - ngram_size);
-            
-            if (tid == 0) shared_match_idx = 0x7FFFFFFFFFFFFFFF;
-            __syncthreads();
-
-            sliding_window_search(cur_input_ids,
-                                ngram,
-                                cur_input_ids_len - ngram_size,
-                                &shared_match_idx,
-                                tid,
-                                ngram_size);
-            __syncthreads();
-            
-            if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
-                if (tid == 0) {
-                    int64_t start_idx = shared_match_idx + ngram_size;
-                    int64_t end_idx_cand = start_idx + max_draft_tokens;
-                    int64_t end_idx = end_idx_cand < cur_input_ids_len ? end_idx_cand : cur_input_ids_len;
-                    if (start_idx < end_idx) {
-                        int64_t cur_draft_token_num = end_idx - start_idx;
-                        seq_lens_this_time_copy[bid] = cur_draft_token_num + 1;
-                        memcpy(cur_draft_tokens_tmp + 1, cur_input_ids + start_idx, sizeof(int64_t) * cur_draft_token_num);
-                    }
-                }
-                break;
-            }
-
-            if (tid == 0) shared_match_idx = 0x7FFFFFFFFFFFFFFF;
-            __syncthreads();
-
-            sliding_window_search(cur_pre_ids,
-                                ngram,
-                                cur_step_idx - ngram_size,
-                                &shared_match_idx,
-                                tid,
-                                ngram_size);
-            __syncthreads();
-            
-            if (shared_match_idx < 0x7FFFFFFFFFFFFFFF) {
-                if (tid == 0) {
-                    int64_t start_idx = shared_match_idx + ngram_size;
-                    int64_t end_idx_cand = start_idx + max_draft_tokens;
-                    int64_t end_idx = end_idx_cand < cur_step_idx ? end_idx_cand : cur_step_idx;
-                    if (start_idx < end_idx) {
-                        int64_t cur_draft_token_num = end_idx - start_idx;
-                        seq_lens_this_time_copy[bid] = cur_draft_token_num + 1;
-                        memcpy(cur_draft_tokens_tmp + 1, cur_pre_ids + start_idx, sizeof(int64_t) * cur_draft_token_num);
-                    }
-                }
-                break;
-            }
-        }
-    }
-}
 
 extern "C" void LaunchNgramMatchKernel(
     const int64_t *input_ids,
     const int64_t *input_ids_len,
-    const int64_t *pre_ids,
+    const int64_t *token_ids_all,
+    const int64_t *prompt_lens,
     const int64_t *step_idx,
     const int *draft_token_num,
     int64_t *draft_tokens,
@@ -381,7 +257,7 @@ extern "C" void LaunchNgramMatchKernel(
     int32_t *seq_lens_decoder,
     int64_t *max_dec_len,
     int64_t input_ids_stride,
-    int64_t pre_ids_stride,
+    int64_t max_model_len,
     int64_t draft_tokens_stride,
     int64_t max_batch_size,
     int max_ngram_size,
@@ -403,7 +279,8 @@ extern "C" void LaunchNgramMatchKernel(
     count_and_find_candidate_kernel<NTHREADS><<<max_batch_size + 1, 1024>>>(
         input_ids,
         input_ids_len,
-        pre_ids,
+        token_ids_all,
+        prompt_lens,
         step_idx,
         draft_token_num,
         draft_tokens,
@@ -414,7 +291,7 @@ extern "C" void LaunchNgramMatchKernel(
         seq_lens_decoder,
         max_dec_len,
         input_ids_stride,
-        pre_ids_stride,
+        max_model_len,
         draft_tokens_stride,
         max_ngram_size,
         max_draft_tokens,
