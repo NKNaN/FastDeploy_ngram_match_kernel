@@ -15,6 +15,8 @@ gpu_v4_source = os.path.join(current_dir, "ngram_match_gpu_v4.cc")
 gpu_v4_kernel_source = os.path.join(current_dir, "ngram_match_kernel_v4.cu")
 gpu_v5_source = os.path.join(current_dir, "ngram_match_gpu_v5.cc")
 gpu_v5_kernel_source = os.path.join(current_dir, "ngram_match_kernel_v5.cu")
+gpu_v6_source = os.path.join(current_dir, "ngram_match_gpu_v6.cc")
+gpu_v6_kernel_source = os.path.join(current_dir, "ngram_match_kernel_v6.cu")
 
 paddle_include_dir = os.path.join(os.path.dirname(paddle.__file__), 'include')
 compat_dir = os.path.join(paddle_include_dir, 'paddle', 'phi', 'api', 'include', 'compat')
@@ -68,6 +70,15 @@ custom_ops_gpu_v4 = load(
 custom_ops_gpu_v5 = load(
     name="ngram_match_gpu_v5_custom_v2",
     sources=[gpu_v5_source, gpu_v5_kernel_source],
+    extra_include_paths=[compat_dir],
+    extra_cxx_cflags=['/std:c++17'],
+    verbose=True
+)
+
+# Load GPU v6 custom op (best-of-v5 + best-of-v6)
+custom_ops_gpu_v6 = load(
+    name="ngram_match_gpu_v6_custom_v2",
+    sources=[gpu_v6_source, gpu_v6_kernel_source],
     extra_include_paths=[compat_dir],
     extra_cxx_cflags=['/std:c++17'],
     verbose=True
@@ -135,6 +146,17 @@ def ngram_match_gpu_v5(input_ids, input_ids_len, token_ids_all, prompt_lens, ste
         max_dec_len, max_ngram_size, max_draft_tokens
     )
 
+def ngram_match_gpu_v6(input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
+                       draft_tokens, draft_tokens_copy, seq_lens_this_time, seq_lens_this_time_copy,
+                       seq_lens_encoder, seq_lens_decoder,
+                       max_dec_len, max_ngram_size, max_draft_tokens):
+    return custom_ops_gpu_v6.static_op_ngram_match_gpu_v6(
+        input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
+        draft_tokens, draft_tokens_copy, seq_lens_this_time, seq_lens_this_time_copy,
+        seq_lens_encoder, seq_lens_decoder,
+        max_dec_len, max_ngram_size, max_draft_tokens
+    )
+
 class NgramProposerCPU:
     def __init__(self, max_ngram_size=3, max_draft_token_num=10):
         self.max_ngram_size = max_ngram_size
@@ -173,8 +195,8 @@ class NgramProposerGPUV3:
             draft_tokens, seq_lens_this_time, seq_lens_encoder, seq_lens_decoder, max_dec_len):
         import paddle
 
-        # Lazy initialization of reusable buffers (on first call)
-        if self._draft_tokens_copy is None:
+        # Lazy initialization of reusable buffers; reallocate when shape changes
+        if self._draft_tokens_copy is None or list(self._draft_tokens_copy.shape) != list(draft_tokens.shape):
             self._draft_tokens_copy = paddle.zeros_like(draft_tokens)
             self._seq_lens_this_time_copy = paddle.zeros_like(seq_lens_this_time)
 
@@ -195,7 +217,7 @@ class NgramProposerGPUV4:
     def run(self, input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
             draft_tokens, seq_lens_this_time, seq_lens_encoder, seq_lens_decoder, max_dec_len):
         import paddle
-        if self._draft_tokens_copy is None:
+        if self._draft_tokens_copy is None or list(self._draft_tokens_copy.shape) != list(draft_tokens.shape):
             self._draft_tokens_copy = paddle.zeros_like(draft_tokens)
             self._seq_lens_this_time_copy = paddle.zeros_like(seq_lens_this_time)
         return ngram_match_gpu_v4(
@@ -228,10 +250,30 @@ class NgramProposerGPUV5:
     def run(self, input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
             draft_tokens, seq_lens_this_time, seq_lens_encoder, seq_lens_decoder, max_dec_len):
         import paddle
-        if self._draft_tokens_copy is None:
+        if self._draft_tokens_copy is None or list(self._draft_tokens_copy.shape) != list(draft_tokens.shape):
             self._draft_tokens_copy = paddle.zeros_like(draft_tokens)
             self._seq_lens_this_time_copy = paddle.zeros_like(seq_lens_this_time)
         return ngram_match_gpu_v5(
+            input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
+            draft_tokens, self._draft_tokens_copy, seq_lens_this_time, self._seq_lens_this_time_copy,
+            seq_lens_encoder, seq_lens_decoder,
+            max_dec_len, self.max_ngram_size, self.max_draft_token_num
+        )
+
+class NgramProposerGPUV6:
+    def __init__(self, max_ngram_size=3, max_draft_token_num=10):
+        self.max_ngram_size = max_ngram_size
+        self.max_draft_token_num = max_draft_token_num
+        self._draft_tokens_copy = None
+        self._seq_lens_this_time_copy = None
+
+    def run(self, input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
+            draft_tokens, seq_lens_this_time, seq_lens_encoder, seq_lens_decoder, max_dec_len):
+        import paddle
+        if self._draft_tokens_copy is None or list(self._draft_tokens_copy.shape) != list(draft_tokens.shape):
+            self._draft_tokens_copy = paddle.zeros_like(draft_tokens)
+            self._seq_lens_this_time_copy = paddle.zeros_like(seq_lens_this_time)
+        return ngram_match_gpu_v6(
             input_ids, input_ids_len, token_ids_all, prompt_lens, step_idx, draft_token_num,
             draft_tokens, self._draft_tokens_copy, seq_lens_this_time, self._seq_lens_this_time_copy,
             seq_lens_encoder, seq_lens_decoder,

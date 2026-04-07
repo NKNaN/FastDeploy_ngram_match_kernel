@@ -6,10 +6,10 @@ Outputs:
 - profiling_results.csv (raw aggregated metrics)
 
 Metrics:
-1. Kernel execution time (us): CPU baseline vs GPU v1 vs GPU v2 vs GPU v3 vs GPU v4
-2. SM occupancy (%): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4
-3. Memory throughput (% peak): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4
-4. Branch efficiency (%): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4
+1. Kernel execution time (us): CPU baseline vs GPU v1 vs GPU v2 vs GPU v3 vs GPU v4 vs GPU v5 vs GPU v6
+2. SM occupancy (%): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4 vs GPU v5 vs GPU v6
+3. Memory throughput (% peak): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4 vs GPU v5 vs GPU v6
+4. Branch efficiency (%): GPU v1 vs GPU v2 vs GPU v3 vs GPU v4 vs GPU v5 vs GPU v6
 
 Note: Only kernel execution time is compared against CPU baseline.
 """
@@ -187,6 +187,8 @@ def collect_kernel_time_us(cpu_proposer,
                            gpu_v2_proposer,
                            gpu_v3_proposer,
                            gpu_v4_proposer,
+                           gpu_v5_proposer,
+                           gpu_v6_proposer,
                            cpu_tensors,
                            gpu_tensors,
                            num_iters: int) -> Dict[str, float]:
@@ -199,6 +201,8 @@ def collect_kernel_time_us(cpu_proposer,
         gpu_v2_proposer.run(*gpu_tensors)
         gpu_v3_proposer.run(*gpu_tensors)
         gpu_v4_proposer.run(*gpu_tensors)
+        gpu_v5_proposer.run(*gpu_tensors)
+        gpu_v6_proposer.run(*gpu_tensors)
     paddle.device.synchronize()
 
     cpu_vals: List[float] = []
@@ -206,6 +210,8 @@ def collect_kernel_time_us(cpu_proposer,
     v2_vals: List[float] = []
     v3_vals: List[float] = []
     v4_vals: List[float] = []
+    v5_vals: List[float] = []
+    v6_vals: List[float] = []
 
     for _ in range(num_iters):
         cpu_vals.append(_timed_run_cpu(cpu_proposer, cpu_tensors))
@@ -213,6 +219,8 @@ def collect_kernel_time_us(cpu_proposer,
         v2_vals.append(_timed_run_gpu(gpu_v2_proposer, gpu_tensors))
         v3_vals.append(_timed_run_gpu(gpu_v3_proposer, gpu_tensors))
         v4_vals.append(_timed_run_gpu(gpu_v4_proposer, gpu_tensors))
+        v5_vals.append(_timed_run_gpu(gpu_v5_proposer, gpu_tensors))
+        v6_vals.append(_timed_run_gpu(gpu_v6_proposer, gpu_tensors))
 
     return {
         "kernel_time_cpu_us": float(np.mean(cpu_vals)) if cpu_vals else 0.0,
@@ -220,6 +228,8 @@ def collect_kernel_time_us(cpu_proposer,
         "kernel_time_gpu_v2_us": float(np.mean(v2_vals)) if v2_vals else 0.0,
         "kernel_time_gpu_v3_us": float(np.mean(v3_vals)) if v3_vals else 0.0,
         "kernel_time_gpu_v4_us": float(np.mean(v4_vals)) if v4_vals else 0.0,
+        "kernel_time_gpu_v5_us": float(np.mean(v5_vals)) if v5_vals else 0.0,
+        "kernel_time_gpu_v6_us": float(np.mean(v6_vals)) if v6_vals else 0.0,
     }
 
 
@@ -322,7 +332,11 @@ def collect_ncu_metrics(version: str,
     ncu_elapsed = time.perf_counter() - ncu_start
     output = (proc.stdout or "") + "\n" + (proc.stderr or "")
 
-    if proc.returncode != 0:
+    # ncu may return non-zero exit code on Windows even when profiling succeeds
+    # (e.g. due to informational warnings). Always try to parse CSV first.
+    raw = parse_ncu_csv_output(output)
+
+    if not raw and proc.returncode != 0:
         print(f"FAILED ({ncu_elapsed:.1f}s, rc={proc.returncode})")
         return {
             "sm_occupancy_pct": 0.0,
@@ -330,8 +344,6 @@ def collect_ncu_metrics(version: str,
             "branch_efficiency_pct": 0.0,
         }
     print(f"OK ({ncu_elapsed:.1f}s)")
-
-    raw = parse_ncu_csv_output(output)
 
     return {
         "sm_occupancy_pct": raw.get("sm__warps_active.avg.pct_of_peak_sustained_active", 0.0),
@@ -345,6 +357,8 @@ def run_single_setting(cpu_proposer,
                        gpu_v2_proposer,
                        gpu_v3_proposer,
                        gpu_v4_proposer,
+                       gpu_v5_proposer,
+                       gpu_v6_proposer,
                        batch_size: int,
                        seq_len: int,
                        step_idx: int,
@@ -371,6 +385,8 @@ def run_single_setting(cpu_proposer,
         gpu_v2_proposer=gpu_v2_proposer,
         gpu_v3_proposer=gpu_v3_proposer,
         gpu_v4_proposer=gpu_v4_proposer,
+        gpu_v5_proposer=gpu_v5_proposer,
+        gpu_v6_proposer=gpu_v6_proposer,
         cpu_tensors=cpu_tensors,
         gpu_tensors=gpu_tensors,
         num_iters=num_iters,
@@ -382,14 +398,20 @@ def run_single_setting(cpu_proposer,
             "sm_occupancy_gpu_v2_pct": 0.0,
             "sm_occupancy_gpu_v3_pct": 0.0,
             "sm_occupancy_gpu_v4_pct": 0.0,
+            "sm_occupancy_gpu_v5_pct": 0.0,
+            "sm_occupancy_gpu_v6_pct": 0.0,
             "memory_throughput_gpu_v1_pct": 0.0,
             "memory_throughput_gpu_v2_pct": 0.0,
             "memory_throughput_gpu_v3_pct": 0.0,
             "memory_throughput_gpu_v4_pct": 0.0,
+            "memory_throughput_gpu_v5_pct": 0.0,
+            "memory_throughput_gpu_v6_pct": 0.0,
             "branch_efficiency_gpu_v1_pct": 0.0,
             "branch_efficiency_gpu_v2_pct": 0.0,
             "branch_efficiency_gpu_v3_pct": 0.0,
             "branch_efficiency_gpu_v4_pct": 0.0,
+            "branch_efficiency_gpu_v5_pct": 0.0,
+            "branch_efficiency_gpu_v6_pct": 0.0,
         })
         return result
 
@@ -437,19 +459,47 @@ def run_single_setting(cpu_proposer,
         max_draft_tokens=max_draft_tokens,
     )
 
+    v5 = collect_ncu_metrics(
+        version="v5",
+        batch_size=batch_size,
+        seq_len=seq_len,
+        step_idx=step_idx,
+        threshold=threshold,
+        hit_type=hit_type,
+        max_ngram_size=max_ngram_size,
+        max_draft_tokens=max_draft_tokens,
+    )
+
+    v6 = collect_ncu_metrics(
+        version="v6",
+        batch_size=batch_size,
+        seq_len=seq_len,
+        step_idx=step_idx,
+        threshold=threshold,
+        hit_type=hit_type,
+        max_ngram_size=max_ngram_size,
+        max_draft_tokens=max_draft_tokens,
+    )
+
     result.update({
         "sm_occupancy_gpu_v1_pct": v1["sm_occupancy_pct"],
         "sm_occupancy_gpu_v2_pct": v2["sm_occupancy_pct"],
         "sm_occupancy_gpu_v3_pct": v3["sm_occupancy_pct"],
         "sm_occupancy_gpu_v4_pct": v4["sm_occupancy_pct"],
+        "sm_occupancy_gpu_v5_pct": v5["sm_occupancy_pct"],
+        "sm_occupancy_gpu_v6_pct": v6["sm_occupancy_pct"],
         "memory_throughput_gpu_v1_pct": v1["memory_throughput_pct"],
         "memory_throughput_gpu_v2_pct": v2["memory_throughput_pct"],
         "memory_throughput_gpu_v3_pct": v3["memory_throughput_pct"],
         "memory_throughput_gpu_v4_pct": v4["memory_throughput_pct"],
+        "memory_throughput_gpu_v5_pct": v5["memory_throughput_pct"],
+        "memory_throughput_gpu_v6_pct": v6["memory_throughput_pct"],
         "branch_efficiency_gpu_v1_pct": v1["branch_efficiency_pct"],
         "branch_efficiency_gpu_v2_pct": v2["branch_efficiency_pct"],
         "branch_efficiency_gpu_v3_pct": v3["branch_efficiency_pct"],
         "branch_efficiency_gpu_v4_pct": v4["branch_efficiency_pct"],
+        "branch_efficiency_gpu_v5_pct": v5["branch_efficiency_pct"],
+        "branch_efficiency_gpu_v6_pct": v6["branch_efficiency_pct"],
     })
 
     return result
@@ -461,7 +511,7 @@ def run_all_experiments(num_iters: int,
                         max_draft_tokens: int,
                         skip_ncu: bool) -> Dict[str, Dict[str, Dict[str, float]]]:
     import paddle
-    from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPUV2, NgramProposerGPUV1, NgramProposerGPUV3, NgramProposerGPUV4
+    from ngram_match_gpu_ops import NgramProposerCPU, NgramProposerGPUV2, NgramProposerGPUV1, NgramProposerGPUV3, NgramProposerGPUV4, NgramProposerGPUV5, NgramProposerGPUV6
 
     paddle.set_device("gpu")
     cpu_proposer = NgramProposerCPU(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
@@ -469,6 +519,8 @@ def run_all_experiments(num_iters: int,
     gpu_v2_proposer = NgramProposerGPUV2(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
     gpu_v3_proposer = NgramProposerGPUV3(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
     gpu_v4_proposer = NgramProposerGPUV4(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
+    gpu_v5_proposer = NgramProposerGPUV5(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
+    gpu_v6_proposer = NgramProposerGPUV6(max_ngram_size=max_ngram_size, max_draft_token_num=max_draft_tokens)
 
     groups = {
         "seq_len": {
@@ -522,6 +574,8 @@ def run_all_experiments(num_iters: int,
                 gpu_v2_proposer=gpu_v2_proposer,
                 gpu_v3_proposer=gpu_v3_proposer,
                 gpu_v4_proposer=gpu_v4_proposer,
+                gpu_v5_proposer=gpu_v5_proposer,
+                gpu_v6_proposer=gpu_v6_proposer,
                 batch_size=cfg["batch_size"],
                 seq_len=cfg["seq_len"],
                 step_idx=step_idx,
@@ -558,18 +612,26 @@ def save_csv(results: Dict[str, Dict[str, Dict[str, float]]], out_csv: str) -> N
         "kernel_time_gpu_v2_us",
         "kernel_time_gpu_v3_us",
         "kernel_time_gpu_v4_us",
+        "kernel_time_gpu_v5_us",
+        "kernel_time_gpu_v6_us",
         "sm_occupancy_gpu_v1_pct",
         "sm_occupancy_gpu_v2_pct",
         "sm_occupancy_gpu_v3_pct",
         "sm_occupancy_gpu_v4_pct",
+        "sm_occupancy_gpu_v5_pct",
+        "sm_occupancy_gpu_v6_pct",
         "memory_throughput_gpu_v1_pct",
         "memory_throughput_gpu_v2_pct",
         "memory_throughput_gpu_v3_pct",
         "memory_throughput_gpu_v4_pct",
+        "memory_throughput_gpu_v5_pct",
+        "memory_throughput_gpu_v6_pct",
         "branch_efficiency_gpu_v1_pct",
         "branch_efficiency_gpu_v2_pct",
         "branch_efficiency_gpu_v3_pct",
         "branch_efficiency_gpu_v4_pct",
+        "branch_efficiency_gpu_v5_pct",
+        "branch_efficiency_gpu_v6_pct",
     ]
 
     with open(out_csv, "w", newline="", encoding="utf-8") as f:
@@ -585,14 +647,18 @@ def add_grouped_bars(ax,
                      ys_c: List[float] = None,
                      ys_d: List[float] = None,
                      ys_e: List[float] = None,
+                     ys_f: List[float] = None,
+                     ys_g: List[float] = None,
                      legend_a: str = "A",
                      legend_b: str = "B",
                      legend_c: str = "C",
                      legend_d: str = "D",
                      legend_e: str = "E",
+                     legend_f: str = "F",
+                     legend_g: str = "G",
                      ylabel: str = "") -> None:
     x = np.arange(len(labels))
-    n = 2 + (1 if ys_c is not None else 0) + (1 if ys_d is not None else 0) + (1 if ys_e is not None else 0)
+    n = 2 + (1 if ys_c is not None else 0) + (1 if ys_d is not None else 0) + (1 if ys_e is not None else 0) + (1 if ys_f is not None else 0) + (1 if ys_g is not None else 0)
     width = 0.8 / n
     offset = -width * (n - 1) / 2
 
@@ -604,12 +670,16 @@ def add_grouped_bars(ax,
         ax.bar(x + offset + 3 * width, ys_d, width=width, label=legend_d)
     if ys_e is not None:
         ax.bar(x + offset + 4 * width, ys_e, width=width, label=legend_e)
+    if ys_f is not None:
+        ax.bar(x + offset + 5 * width, ys_f, width=width, label=legend_f)
+    if ys_g is not None:
+        ax.bar(x + offset + 6 * width, ys_g, width=width, label=legend_g)
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, rotation=25, ha="right")
     ax.set_ylabel(ylabel)
     ax.grid(axis="y", alpha=0.25)
-    ax.legend(fontsize=8)
+    ax.legend(fontsize=7, loc="upper left", bbox_to_anchor=(1.0, 1.0), borderaxespad=0)
 
 
 def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) -> None:
@@ -635,7 +705,7 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
 
         vals = [results[group_name][k] for k in settings]
 
-        # 1. Kernel time (CPU + GPU v1 + GPU v2 + GPU v3 + GPU v4)
+        # 1. Kernel time (CPU + GPU v1 + GPU v2 + GPU v3 + GPU v4 + GPU v5 + GPU v6)
         ax = axes[row_idx, 0]
         add_grouped_bars(
             ax,
@@ -645,11 +715,15 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             ys_c=[v["kernel_time_gpu_v2_us"] for v in vals],
             ys_d=[v["kernel_time_gpu_v3_us"] for v in vals],
             ys_e=[v["kernel_time_gpu_v4_us"] for v in vals],
+            ys_f=[v["kernel_time_gpu_v5_us"] for v in vals],
+            ys_g=[v["kernel_time_gpu_v6_us"] for v in vals],
             legend_a="CPU",
             legend_b="GPU v1",
             legend_c="GPU v2",
             legend_d="GPU v3",
             legend_e="GPU v4",
+            legend_f="GPU v5",
+            legend_g="GPU v6",
             ylabel="Kernel Time (us, log scale)",
         )
         ax.set_yscale('log')
@@ -664,10 +738,14 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             ys_b=[v["sm_occupancy_gpu_v2_pct"] for v in vals],
             ys_c=[v["sm_occupancy_gpu_v3_pct"] for v in vals],
             ys_d=[v["sm_occupancy_gpu_v4_pct"] for v in vals],
+            ys_e=[v["sm_occupancy_gpu_v5_pct"] for v in vals],
+            ys_f=[v["sm_occupancy_gpu_v6_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
             legend_c="GPU v3",
             legend_d="GPU v4",
+            legend_e="GPU v5",
+            legend_f="GPU v6",
             ylabel="SM Occupancy (%)",
         )
         ax.set_title(f"{group_titles[group_name]} - SM Occupancy")
@@ -681,10 +759,14 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             ys_b=[v["memory_throughput_gpu_v2_pct"] for v in vals],
             ys_c=[v["memory_throughput_gpu_v3_pct"] for v in vals],
             ys_d=[v["memory_throughput_gpu_v4_pct"] for v in vals],
+            ys_e=[v["memory_throughput_gpu_v5_pct"] for v in vals],
+            ys_f=[v["memory_throughput_gpu_v6_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
             legend_c="GPU v3",
             legend_d="GPU v4",
+            legend_e="GPU v5",
+            legend_f="GPU v6",
             ylabel="Memory Throughput (% peak)",
         )
         ax.set_title(f"{group_titles[group_name]} - Memory Throughput")
@@ -698,15 +780,19 @@ def plot_results(results: Dict[str, Dict[str, Dict[str, float]]], out_png: str) 
             ys_b=[v["branch_efficiency_gpu_v2_pct"] for v in vals],
             ys_c=[v["branch_efficiency_gpu_v3_pct"] for v in vals],
             ys_d=[v["branch_efficiency_gpu_v4_pct"] for v in vals],
+            ys_e=[v["branch_efficiency_gpu_v5_pct"] for v in vals],
+            ys_f=[v["branch_efficiency_gpu_v6_pct"] for v in vals],
             legend_a="GPU v1",
             legend_b="GPU v2",
             legend_c="GPU v3",
             legend_d="GPU v4",
+            legend_e="GPU v5",
+            legend_f="GPU v6",
             ylabel="Branch Efficiency (%)",
         )
         ax.set_title(f"{group_titles[group_name]} - Branch Efficiency")
 
-    fig.suptitle("Ngram Match Profiling: CPU Baseline vs GPU v1/v2/v3/v4", fontsize=18)
+    fig.suptitle("Ngram Match Profiling: CPU Baseline vs GPU v1/v2/v3/v4/v5/v6", fontsize=18)
     fig.savefig(out_png, dpi=150, bbox_inches="tight")
     plt.close(fig)
 

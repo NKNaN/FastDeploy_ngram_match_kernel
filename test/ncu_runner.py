@@ -99,7 +99,7 @@ def generate_data(batch_size, seq_len, step_idx, hit_type, max_ngram_size=3, max
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--version', required=True, choices=['v1', 'v2', 'v3', 'v4'])
+    parser.add_argument('--version', required=True, choices=['v1', 'v2', 'v3', 'v4', 'v5', 'v6'])
     parser.add_argument('--batch_size', type=int, default=1)
     parser.add_argument('--seq_len', type=int, default=65536)
     parser.add_argument('--step_idx', type=int, default=1024)
@@ -115,7 +115,7 @@ def main():
     import paddle
     paddle.set_device('gpu')
 
-    from ngram_match_gpu_ops import NgramProposerGPUV1, NgramProposerGPUV2, NgramProposerGPUV3, NgramProposerGPUV4
+    from ngram_match_gpu_ops import NgramProposerGPUV1, NgramProposerGPUV2, NgramProposerGPUV3, NgramProposerGPUV4, NgramProposerGPUV5, NgramProposerGPUV6
 
     if args.version == 'v1':
         proposer = NgramProposerGPUV1(args.max_ngram_size, args.max_draft_tokens)
@@ -123,6 +123,10 @@ def main():
         proposer = NgramProposerGPUV3(args.max_ngram_size, args.max_draft_tokens)
     elif args.version == 'v4':
         proposer = NgramProposerGPUV4(args.max_ngram_size, args.max_draft_tokens)
+    elif args.version == 'v5':
+        proposer = NgramProposerGPUV5(args.max_ngram_size, args.max_draft_tokens)
+    elif args.version == 'v6':
+        proposer = NgramProposerGPUV6(args.max_ngram_size, args.max_draft_tokens)
     else:
         proposer = NgramProposerGPUV2(args.max_ngram_size, args.max_draft_tokens)
 

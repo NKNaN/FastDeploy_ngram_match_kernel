@@ -112,7 +112,10 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
             max_draft_tokens = draft_token_num_val < remaining_len ? draft_token_num_val : remaining_len;
             seq_lens_this_time_copy[actual_bid] = 1;
             seq_lens_this_time[actual_bid] = 1;
+            shared_match_idx = 0x7FFFFFFFFFFFFFFF;
         }
+
+        __syncthreads();
 
         const int64_t *cur_input_ids = input_ids + actual_bid * input_ids_stride;
         int64_t *cur_draft_tokens_tmp = draft_tokens_copy + actual_bid * draft_tokens_stride;
@@ -126,9 +129,6 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                 continue;
             }
             const int64_t *ngram = cur_pre_ids + (cur_step_idx + 1 - ngram_size);
-
-            if (tid == 0) shared_match_idx = 0x7FFFFFFFFFFFFFFF;
-            __syncthreads();
 
             sliding_window_search(cur_input_ids,
                                 ngram,
@@ -151,9 +151,6 @@ __global__ void count_and_find_candidate_kernel(const int64_t *input_ids,
                 }
                 break;
             }
-
-            if (tid == 0) shared_match_idx = 0x7FFFFFFFFFFFFFFF;
-            __syncthreads();
 
             sliding_window_search(cur_pre_ids,
                                 ngram,
